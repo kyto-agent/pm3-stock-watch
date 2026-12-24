@@ -1,0 +1,48 @@
+name: pm3 stock watch
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: pm3-stock-watch
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: check the square page
+        id: check
+        run: |
+          bash check.sh > result.txt
+          status="$(cat result.txt)"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          echo "page status: $status"
+
+      - name: ping the webhook
+        if: steps.check.outputs.status == 'IN_STOCK'
+        env:
+          WEBHOOK: ${{ secrets.PM3_WEBHOOK_URL }}
+        run: |
+          test -n "$WEBHOOK"
+          code=$(curl -s -m 30 -o /dev/null -w '%{http_code}' -X POST \
+            -H 'Content-Type: text/plain' \
+            --data 'proxmobil3 in stock' \
+            "$WEBHOOK")
+          echo "webhook http $code"
+          test "$code" -ge 200 -a "$code" -lt 300
+
+      - name: stop the watcher after the ping went out
+        if: steps.check.outputs.status == 'IN_STOCK'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow disable pm3-stock-watch.yml -R "${{ github.repository }}"
